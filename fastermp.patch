@@ -39,7 +39,7 @@ index 8884820f..c4f43772 100644
              .and_then(|i| usize::try_from(i).ok())
              .ok_or("head index")?;
 diff --git a/mods/sixm/src/keys.rs b/mods/sixm/src/keys.rs
-index 56a4b195..47b4371f 100644
+index 56a4b195..2ffe5f43 100644
 --- a/mods/sixm/src/keys.rs
 +++ b/mods/sixm/src/keys.rs
 @@ -37,10 +37,11 @@ pub enum Action {
@@ -59,7 +59,7 @@ index 56a4b195..47b4371f 100644
      (HotMic, "hotmic", "Hot mic on / off", 0, 0),
      (Radio, "radio", "Radio (hold to talk)", 0, 0),
      (Radio2, "radio2", "Radio 2 (hold to talk)", 0, 0),
-+    (Roll, "roll", "Combat roll", b'R' as u32, 0),
++    (Roll, "roll", "Combat roll", 0, 0),
  ];
  const KEYS: &[(&str, u32)] = &[
      ("Enter", vk::ENTER),
@@ -72,18 +72,6 @@ index 56a4b195..47b4371f 100644
  
  /// Shortcuts no longer offered. A file saved while one was has a row for it,
  /// dropped on reading so the player's other keys stay.
-@@ -1589,8 +1591,10 @@ mod tests {
-         assert_eq!((p[Chat as usize].key, p[Ride as usize].key), (b'H' as u32, b'T' as u32));
-         assert_eq!(moved, [Ride]);
-         // A menu control may share a shortcut's key.
-+        let (p, moved) = assign(&d, Chat, false, b'M' as u32).unwrap();
-+        assert!(p[Tertiary as usize].key == b'M' as u32 && moved.is_empty());
-         let (p, moved) = assign(&d, Chat, false, b'R' as u32).unwrap();
--        assert!(p[Secondary as usize].key == b'R' as u32 && moved.is_empty());
-+        assert!(p[Secondary as usize].key == b'R' as u32 && moved == [Roll]);
-         // The old key is no key for the other one: it has none then.
-         let (p, _) = assign(&d, Talk, false, 0x05).unwrap();
-         let (p, moved) = assign(&p, Talk, false, b'H' as u32).unwrap();
 diff --git a/mods/sixm/src/lib.rs b/mods/sixm/src/lib.rs
 index 170f3a8f..6d020e76 100644
 --- a/mods/sixm/src/lib.rs

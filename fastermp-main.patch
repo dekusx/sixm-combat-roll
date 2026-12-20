@@ -39,7 +39,7 @@ index 8884820f..c4f43772 100644
              .and_then(|i| usize::try_from(i).ok())
              .ok_or("head index")?;
 diff --git a/mods/sixm/src/keys.rs b/mods/sixm/src/keys.rs
-index 4969e737..fead2d11 100644
+index 4969e737..aae02737 100644
 --- a/mods/sixm/src/keys.rs
 +++ b/mods/sixm/src/keys.rs
 @@ -38,10 +38,11 @@ pub enum Action {
@@ -59,7 +59,7 @@ index 4969e737..fead2d11 100644
          0xA4,
          pad::LEFT_SHOULDER | pad::Y,
      ),
-+    (Roll, "roll", "Combat roll", b'R' as u32, 0),
++    (Roll, "roll", "Combat roll", 0, 0),
  ];
  const KEYS: &[(&str, u32)] = &[
      ("Enter", vk::ENTER),
@@ -72,23 +72,11 @@ index 4969e737..fead2d11 100644
  
  /// Shortcuts no longer offered. A file saved while one was has a row for it,
  /// dropped on reading so the player's other keys stay.
-@@ -1615,8 +1617,10 @@ mod tests {
-         assert_eq!((p[Chat as usize].key, p[Ride as usize].key), (b'H' as u32, b'T' as u32));
-         assert_eq!(moved, [Ride]);
-         // A menu control may share a shortcut's key.
-+        let (p, moved) = assign(&d, Chat, false, b'M' as u32).unwrap();
-+        assert!(p[Tertiary as usize].key == b'M' as u32 && moved.is_empty());
-         let (p, moved) = assign(&d, Chat, false, b'R' as u32).unwrap();
--        assert!(p[Secondary as usize].key == b'R' as u32 && moved.is_empty());
-+        assert!(p[Secondary as usize].key == b'R' as u32 && moved == [Roll]);
-         // The old key is no key for the other one: it has none then.
-         let (p, _) = assign(&d, Talk, false, 0x05).unwrap();
-         let (p, moved) = assign(&p, Talk, false, b'H' as u32).unwrap();
 diff --git a/mods/sixm/src/lib.rs b/mods/sixm/src/lib.rs
-index 3782d9bd..8b18cc04 100644
+index a9c87520..f58e03dd 100644
 --- a/mods/sixm/src/lib.rs
 +++ b/mods/sixm/src/lib.rs
-@@ -196,6 +196,7 @@ mod server_radio;
+@@ -199,6 +199,7 @@ mod server_radio;
  mod keys;
  mod microphones;
  mod ride;
@@ -96,7 +84,7 @@ index 3782d9bd..8b18cc04 100644
  #[cfg(windows)]
  mod voice;
  #[cfg(windows)]
-@@ -574,6 +575,7 @@ fn main(m: Mod, provider: *const ()) {
+@@ -579,6 +580,7 @@ fn main(m: Mod, provider: *const ()) {
          timed(&ticker, "net", || net::tick(&ticker));
          if discord::available() { discord::sample(net::joined(), story::active(&ticker), net::discord()); }
          timed(&ticker, "tp", || tp::tick(&ticker));
@@ -104,7 +92,7 @@ index 3782d9bd..8b18cc04 100644
          noclip::tick(&ticker);
          sky_cam::tick(&ticker);
          killer_cam::tick(&ticker);
-@@ -637,6 +639,7 @@ fn main(m: Mod, provider: *const ()) {
+@@ -646,6 +648,7 @@ fn main(m: Mod, provider: *const ()) {
      m.on_unload(ending::unhook);
      crash_place::start(&m);
      m.on_unload(crash_place::stop);
@@ -112,7 +100,7 @@ index 3782d9bd..8b18cc04 100644
      m.on_unload(pose::unhook);
      m.on_unload(anim::unhook);
      m.on_unload(game_home::unhook);
-@@ -1037,6 +1040,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
+@@ -1056,6 +1059,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
              (Some("servers"), Some(arg @ ("on" | "off"))) => discord::save_servers(m, arg == "on"),
              _ => Err("discord on|off, or discord servers on|off".into()),
          },
@@ -121,10 +109,10 @@ index 3782d9bd..8b18cc04 100644
          "rebinds" | "settings" => {menu::open_rebinds(m,line.split_whitespace().next()==Some("rebinds"));Ok("FasterMP settings opened.".into())},
          "ride" => ride::get_in(m),
 diff --git a/mods/sixm/src/net.rs b/mods/sixm/src/net.rs
-index 0bc9ee04..8b7493c6 100644
+index 74cf54b0..3b623149 100644
 --- a/mods/sixm/src/net.rs
 +++ b/mods/sixm/src/net.rs
-@@ -1128,6 +1128,11 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
+@@ -1131,6 +1131,11 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
              let (weapon_bits, aim) = world::aim_state(m, player, SHOT.swap(false, Ordering::Relaxed));
              s.flags |= weapon_bits;
              s.aim = aim;
@@ -285,10 +273,10 @@ index f4d74a16..e45c78fe 100644
          || crate::god::on()
          || game::in_any_vehicle(m, me) != Some(false)
 diff --git a/mods/sixm/src/puppets.rs b/mods/sixm/src/puppets.rs
-index a2c0f965..d6f2331d 100644
+index 331104c3..7091042b 100644
 --- a/mods/sixm/src/puppets.rs
 +++ b/mods/sixm/src/puppets.rs
-@@ -390,6 +390,8 @@ const AIM_HOLD: Duration = Duration::from_millis(500);
+@@ -431,6 +431,8 @@ const AIM_HOLD: Duration = Duration::from_millis(500);
  /// with which weapon.
  type AimKept = (Instant, [f32; 3], u64);
  
@@ -297,7 +285,7 @@ index a2c0f965..d6f2331d 100644
  /// Where a copy aims this frame, if its weapon is up: its owner's aim point
  /// while they aim or fire, and the last one for [`AIM_HOLD`] after. A
  /// reload, another weapon, a fall, a death or a seat lowers it at once.
-@@ -400,8 +402,12 @@ fn weapon_up(kept: &mut Option<AimKept>, s: &PlayerState, now: Instant) -> Optio
+@@ -441,8 +443,12 @@ fn weapon_up(kept: &mut Option<AimKept>, s: &PlayerState, now: Instant) -> Optio
      }
      let lowered = s.vehicle != 0 || s.health <= 0
          || s.flags & (flags::RELOADING | flags::RAGDOLL | flags::DEAD | flags::IN_VEHICLE) != 0;
@@ -311,7 +299,7 @@ index a2c0f965..d6f2331d 100644
          _ => {
              *kept = None;
              None
-@@ -431,6 +437,25 @@ fn a_copy_keeps_its_weapon_up_through_the_gaps_in_its_owners_aiming() {
+@@ -472,6 +478,25 @@ fn a_copy_keeps_its_weapon_up_through_the_gaps_in_its_owners_aiming() {
      assert_eq!(kept, None);
  }
  
@@ -337,7 +325,7 @@ index a2c0f965..d6f2331d 100644
  #[test]
  fn a_reload_another_weapon_or_a_fall_lowers_the_weapon_at_once() {
      let t = Instant::now();
-@@ -3757,15 +3782,17 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
+@@ -3801,15 +3826,17 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
                  && c.record(now, action, hp, Some(i), p.eligible_fall, &mut hits)
              {
                  // Contact starts now; do not wait for the damage/fall sum.
@@ -356,7 +344,7 @@ index a2c0f965..d6f2331d 100644
              }
          }
          if before.is_some() && before != p.ped.guid() {
-@@ -4505,6 +4532,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
+@@ -4549,6 +4576,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
          || if npc { None } else { world::melee_level(m, ped) });
      if rise && p.struck_at.is_none() && p.action.is_some() {
          begin_melee(p, now);
@@ -364,7 +352,7 @@ index a2c0f965..d6f2331d 100644
      }
      let reacting = struck_now || reaction(p, ped);
      finish_hit(p, reacting, Instant::now());
-@@ -6020,6 +6048,12 @@ fn advance_melee(p: &mut Puppet, now: Instant, grounded: bool, active: bool) ->
+@@ -6095,6 +6123,12 @@ fn advance_melee(p: &mut Puppet, now: Instant, grounded: bool, active: bool) ->
      reclaim
  }
  
@@ -391,7 +379,7 @@ index 52a68d22..c047479d 100644
      let mut normal = [0.0f32; 8];
      let from = Vector3::new(pos[0], pos[1], pos[2] + GROUND_ABOVE);
 diff --git a/mods/sixm/src/world.rs b/mods/sixm/src/world.rs
-index 4c1e651d..f955980e 100644
+index 3ae1bf38..4ce2d76e 100644
 --- a/mods/sixm/src/world.rs
 +++ b/mods/sixm/src/world.rs
 @@ -451,6 +451,59 @@ pub fn set_coords_no_offset(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
@@ -454,7 +442,7 @@ index 4c1e651d..f955980e 100644
  /// Aligns `entity` to `to` and `degrees` without ground-height adjustment while keeping tasks
  /// (`_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET`, heading in radians).
  pub fn set_coords_heading_no_offset(m: &Mod, entity: Guid, to: Vector3, degrees: f32) -> Option<()> {
-@@ -1379,7 +1432,7 @@ pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
+@@ -1456,7 +1509,7 @@ pub fn set_clip(m: &Mod, ped: Guid, amount: i32) -> bool {
  }
  
  /// How far along the camera's view the aim point is taken to be (m).

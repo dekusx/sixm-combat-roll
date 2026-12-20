@@ -50,8 +50,8 @@ cargo test -p sixm --lib -- roll:: tumble:: whole::
 
 | Key | What it does |
 |---|---|
-| **R** | Roll. Players can change it in FasterMP's settings |
-| Aim + **Space**, or aim + **A** on a controller | Roll while aiming |
+| Aim + **Space**, or aim + **A** on a controller | Roll |
+| `Combat roll` in FasterMP's settings | Roll without aiming. No key by default |
 
 The roll goes where the movement keys or the stick point. With nothing held it goes the way you are moving, or else the way you face.
 
@@ -63,7 +63,7 @@ The movement keys are read as W, A, S and D. For another layout, such as AZERTY,
 
 | What | Where |
 |---|---|
-| Key | `Roll` in `mods/sixm/src/keys.rs` |
+| Key for rolling without aiming | `Roll` in `mods/sixm/src/keys.rs`. Don't use R: it reloads |
 | Length in seconds | `SECONDS` in `tumble.rs`. Above 1.3, also raise `KEPT_BEFORE` in `pose.rs` above it |
 | Speed during the roll | `pace` and `FASTEST` in `roll.rs` |
 | Wait between two rolls | `AGAIN` in `roll.rs` |
@@ -96,7 +96,7 @@ For testing, `roll 2` in FasterMP's F9 console switches to turning only the fini
 ## What has been tested
 
 - Tested in the game, by the player who rolls, in a mod based on FasterMP build 196 on Windows.
-- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `5ec36492` with `fastermp.patch`, and on commit `fbed1a4c` with `fastermp-main.patch`. Both newer commits are from 20 December 2026.
+- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) with `fastermp.patch`, and on commit `63051970` from 20 December 2026 with `fastermp-main.patch`.
 
 ## Adding it by hand
 
@@ -105,7 +105,7 @@ If `git apply` fails, try `git apply --3way`. If that fails too, copy the three 
 | File | Edit |
 |---|---|
 | `lib.rs` | Add `mod roll;`, call `roll::tick` every frame, call `roll::clear` on unload before `pose::unhook`, and add the `roll` command |
-| `keys.rs` | Add the `Roll` action with **R** as its key, raise the count `N`, and add `Roll` to `ADDED`. Without the last one, players lose their saved keys |
+| `keys.rs` | Add the `Roll` action without a key, raise the count `N`, and add `Roll` to `ADDED`. Without the last one, players lose their saved keys |
 | `pose.rs` | Call the roll in both hooks, learn your own body's bones, share the turned skeleton, and keep the last normal pose during a roll (`s.kept`, `KEPT_BEFORE`) |
 | `gesture_pose.rs` | Add `mod tumble`, find the legs in any pose, and don't start a gesture during a roll |
 | `pose/grapple.rs` | Don't start a grapple during a roll |
