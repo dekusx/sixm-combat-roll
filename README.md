@@ -97,8 +97,6 @@ For testing, `roll 2` in FasterMP's F9 console switches to turning only the fini
 
 - Tested in the game, by the player who rolls, in a mod based on FasterMP build 196 on Windows.
 - The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `5ec36492` with `fastermp.patch`, and on commit `fbed1a4c` with `fastermp-main.patch`. Both newer commits are from 20 December 2026.
-- Not checked in the game yet: the newer wall and ground checks, which look ahead before every step.
-- Not confirmed in the game yet: how the roll looks to other players. They should see it through FasterMP's pose sharing.
 
 ## Adding it by hand
 
