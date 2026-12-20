@@ -1,0 +1,465 @@
+diff --git a/mods/sixm/src/gesture_pose.rs b/mods/sixm/src/gesture_pose.rs
+index 8884820f..c4f43772 100644
+--- a/mods/sixm/src/gesture_pose.rs
++++ b/mods/sixm/src/gesture_pose.rs
+@@ -12,6 +12,9 @@ use std::sync::{
+ };
+ use std::time::{Duration, Instant};
+ 
++#[path = "tumble.rs"]
++pub(crate) mod tumble;
++
+ type V = [f32; 3];
+ type Q = [f32; 4];
+ pub(crate) const KISS_SECONDS: f32 = 2.6;
+@@ -806,10 +809,11 @@ fn find_legs(
+         let lower = sub(p(ankle), p(knee));
+         let x = dot(sub(p(hip), p(spine)), axes.right);
+         if !(0.035..0.24).contains(&x.abs())
+-            || !(0.56..1.1).contains(&dot(sub(p(head), p(hip)), axes.up))
+-            || ![upper, lower]
+-                .into_iter()
+-                .all(|v| (0.28..0.58).contains(&len(v)) && dot(v, axes.up) < -0.22)
++            || !(0.56..1.1).contains(&len(sub(p(head), p(hip))))
++            || ![upper, lower].into_iter().all(|v| (0.28..0.58).contains(&len(v)))
++            || std::iter::successors(parents[ankle], |&j| parents[j])
++                .take_while(|&j| j != knee)
++                .any(|j| known.animated(j) && (0.28..0.58).contains(&len(sub(p(j), p(knee)))))
+         {
+             continue;
+         }
+@@ -881,6 +885,9 @@ impl Body {
+         if super::OFF.load(Ordering::Acquire) || !super::HOOKED.load(Ordering::Acquire) {
+             return Err("pose driver");
+         }
++        if tumble::rolling() {
++            return Err("rolling");
++        }
+         let head = script::ped::get_ped_bone_index(m, me, 21030)
+             .and_then(|i| usize::try_from(i).ok())
+             .ok_or("head index")?;
+diff --git a/mods/sixm/src/keys.rs b/mods/sixm/src/keys.rs
+index 4969e737..fead2d11 100644
+--- a/mods/sixm/src/keys.rs
++++ b/mods/sixm/src/keys.rs
+@@ -38,10 +38,11 @@ pub enum Action {
+     Radio,
+     Radio2,
+     Target,
++    Roll,
+ }
+ use Action::*;
+ 
+-const N: usize = 22;
++const N: usize = 23;
+ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
+     (
+         Menu,
+@@ -107,6 +108,7 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
+         0xA4,
+         pad::LEFT_SHOULDER | pad::Y,
+     ),
++    (Roll, "roll", "Combat roll", b'R' as u32, 0),
+ ];
+ const KEYS: &[(&str, u32)] = &[
+     ("Enter", vk::ENTER),
+@@ -844,7 +846,7 @@ fn moved(saved_layout: u64, mut p: Profile) -> Profile {
+ /// Shortcuts added after the first saved bindings, oldest first: a file from
+ /// before one has no row for it. It gets its default key, or none if the
+ /// player gave that key to another shortcut.
+-const ADDED: [Action; 4] = [Talk, Radio, Radio2, Target];
++const ADDED: [Action; 5] = [Talk, Radio, Radio2, Target, Roll];
+ 
+ /// Shortcuts no longer offered. A file saved while one was has a row for it,
+ /// dropped on reading so the player's other keys stay.
+@@ -1615,8 +1617,10 @@ mod tests {
+         assert_eq!((p[Chat as usize].key, p[Ride as usize].key), (b'H' as u32, b'T' as u32));
+         assert_eq!(moved, [Ride]);
+         // A menu control may share a shortcut's key.
++        let (p, moved) = assign(&d, Chat, false, b'M' as u32).unwrap();
++        assert!(p[Tertiary as usize].key == b'M' as u32 && moved.is_empty());
+         let (p, moved) = assign(&d, Chat, false, b'R' as u32).unwrap();
+-        assert!(p[Secondary as usize].key == b'R' as u32 && moved.is_empty());
++        assert!(p[Secondary as usize].key == b'R' as u32 && moved == [Roll]);
+         // The old key is no key for the other one: it has none then.
+         let (p, _) = assign(&d, Talk, false, 0x05).unwrap();
+         let (p, moved) = assign(&p, Talk, false, b'H' as u32).unwrap();
+diff --git a/mods/sixm/src/lib.rs b/mods/sixm/src/lib.rs
+index 3782d9bd..8b18cc04 100644
+--- a/mods/sixm/src/lib.rs
++++ b/mods/sixm/src/lib.rs
+@@ -196,6 +196,7 @@ mod server_radio;
+ mod keys;
+ mod microphones;
+ mod ride;
++mod roll;
+ #[cfg(windows)]
+ mod voice;
+ #[cfg(windows)]
+@@ -574,6 +575,7 @@ fn main(m: Mod, provider: *const ()) {
+         timed(&ticker, "net", || net::tick(&ticker));
+         if discord::available() { discord::sample(net::joined(), story::active(&ticker), net::discord()); }
+         timed(&ticker, "tp", || tp::tick(&ticker));
++        timed(&ticker, "roll", || roll::tick(&ticker));
+         noclip::tick(&ticker);
+         sky_cam::tick(&ticker);
+         killer_cam::tick(&ticker);
+@@ -637,6 +639,7 @@ fn main(m: Mod, provider: *const ()) {
+     m.on_unload(ending::unhook);
+     crash_place::start(&m);
+     m.on_unload(crash_place::stop);
++    m.on_unload(roll::clear);
+     m.on_unload(pose::unhook);
+     m.on_unload(anim::unhook);
+     m.on_unload(game_home::unhook);
+@@ -1037,6 +1040,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
+             (Some("servers"), Some(arg @ ("on" | "off"))) => discord::save_servers(m, arg == "on"),
+             _ => Err("discord on|off, or discord servers on|off".into()),
+         },
++        "roll" => roll::command(w.next()),
+         "bind" => keys::command(m, w.next(), w.next()),
+         "rebinds" | "settings" => {menu::open_rebinds(m,line.split_whitespace().next()==Some("rebinds"));Ok("FasterMP settings opened.".into())},
+         "ride" => ride::get_in(m),
+diff --git a/mods/sixm/src/net.rs b/mods/sixm/src/net.rs
+index 0bc9ee04..8b7493c6 100644
+--- a/mods/sixm/src/net.rs
++++ b/mods/sixm/src/net.rs
+@@ -1128,6 +1128,11 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
+             let (weapon_bits, aim) = world::aim_state(m, player, SHOT.swap(false, Ordering::Relaxed));
+             s.flags |= weapon_bits;
+             s.aim = aim;
++            if s.flags & (flags::AIMING | flags::SHOOTING) == 0 && let Some(faced) = crate::roll::held_aim() {
++                let ahead = world::forward(0., faced);
++                s.flags |= flags::AIMING;
++                s.aim = [at.x + ahead[0] * world::AIM_REACH, at.y + ahead[1] * world::AIM_REACH, at.z + 0.6];
++            }
+             if world::is_crouching(m, player) {
+                 s.flags |= flags::CROUCHING;
+             }
+diff --git a/mods/sixm/src/pose.rs b/mods/sixm/src/pose.rs
+index 82b2d07b..d7f9ff19 100644
+--- a/mods/sixm/src/pose.rs
++++ b/mods/sixm/src/pose.rs
+@@ -36,6 +36,7 @@ use crate::{pool, puppets};
+ pub(crate) mod gesture_pose;
+ 
+ pub(crate) mod playback;
++pub(crate) mod whole;
+ pub(crate) mod grapple;
+ const MAGIC: [u8; 4] = *b"SXR2";
+ const MAX_SHARED: usize = 4095;
+@@ -539,8 +540,19 @@ extern "win64" fn hooked(skeleton: usize, b: usize, c: usize, d: usize) -> usize
+         APPLIED.fetch_add(1, Ordering::Relaxed);
+     }
+     // SAFETY: same live skeleton and frame as write above.
+-    unsafe { gesture_pose::apply(skeleton, b, c, true) };
+-    compose(skeleton, b, c, d)
++    unsafe {
++        gesture_pose::apply(skeleton, b, c, true);
++        whole::before(skeleton);
++    }
++    let rolling = unsafe { gesture_pose::tumble::apply(skeleton, b, c, true) };
++    let result = compose(skeleton, b, c, d);
++    let turned = unsafe {
++        whole::after(skeleton, |bones| rolling.as_ref()?.rigid(bones))
++    };
++    if let (Some(roll), Some(summary)) = (rolling, turned) {
++        roll.note(summary);
++    }
++    result
+ }
+ 
+ fn jump(to: usize) -> [u8; 14] {
+@@ -613,6 +625,7 @@ extern "win64" fn drivers(job: usize) -> usize {
+         unsafe {
+             write(skeleton, frame, map, &target);
+             gesture_pose::apply(skeleton, frame, map, false);
++            gesture_pose::tumble::apply(skeleton, frame, map, false);
+         }
+         DRIVEN.fetch_add(1, Ordering::Relaxed);
+         return learned(skeleton, frame, map, &target.bones, || run(job));
+@@ -621,10 +634,16 @@ extern "win64" fn drivers(job: usize) -> usize {
+     match learning {
+         Some(bones) => {
+             // SAFETY: this is the same live driver job passed to learned.
+-            unsafe { gesture_pose::apply(skeleton, frame, map, false) };
++            unsafe {
++                gesture_pose::apply(skeleton, frame, map, false);
++                gesture_pose::tumble::apply(skeleton, frame, map, false);
++            }
+             learned(skeleton, frame, map, &bones, || run(job))
+         }
+-        None => run(job),
++        None => {
++            unsafe { gesture_pose::tumble::apply(skeleton, frame, map, false) };
++            run(job)
++        }
+     }
+ }
+ 
+@@ -660,6 +679,7 @@ fn learned(skeleton: usize, frame: usize, map: usize, bones: &Bones, run: impl F
+ /// the threads in ours to leave.
+ pub fn unhook() {
+     gesture_pose::clear();
++    gesture_pose::tumble::clear();
+     if let Ok(mut s) = SENDS.lock() { s.clear(); }
+     if let Ok(mut t) = TARGETS.write() {
+         *t = None;
+@@ -679,6 +699,7 @@ pub fn unhook() {
+     if composing || driving {
+         std::thread::sleep(std::time::Duration::from_millis(200));
+     }
++    whole::clear();
+ }
+ 
+ /// Pose sharing turned off (`mod sixm poses off`), to tell its faults apart.
+@@ -704,7 +725,8 @@ fn sample(me: Guid) -> Option<Sample> {
+         unsafe {
+             let (buffer, shared, n) = shape(skeleton)?;
+             if shared == 0 { return None }
+-            let bones = std::slice::from_raw_parts((buffer + 48 * (n + 1)) as *const Bone, n);
++            let steady = whole::steady(skeleton, buffer, n);
++            let bones = steady.as_deref().unwrap_or_else(|| std::slice::from_raw_parts((buffer + 48 * (n + 1)) as *const Bone, n));
+             let parents: Vec<Option<usize>> = (0..shared).map(|i| parent(skeleton, shared, i)).collect();
+             let locals: Vec<_> = (0..shared).map(|i| match parents[i] {
+                 Some(p) => local(&bones[p], &bones[i]),
+@@ -859,8 +881,11 @@ struct Kept {
+ }
+ 
+ /// How soon before a move began its kept pose must have been read to stand
+-/// for the departure: within the gap after which a copy stops trusting one.
+-const KEPT_BEFORE: Duration = Duration::from_millis(STALE_MS as u64);
++/// for the departure. No pose is kept while a combat roll plays, so this
++/// spans a whole roll and a margin, not just the gap after which a copy
++/// stops trusting one.
++const KEPT_BEFORE: Duration =
++    Duration::from_millis((gesture_pose::tumble::SECONDS * 1000.0) as u64 + 300);
+ 
+ static SENDING: std::sync::LazyLock<std::sync::Mutex<Sending>> =
+     std::sync::LazyLock::new(|| std::sync::Mutex::new(Sending::default()));
+@@ -1020,7 +1045,9 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
+             playback::stamp(&mut packet, crate::net::sample_clock());
+             let clip_bytes = if clips.is_empty() { Vec::new() } else { crate::anim::encode(&clips) };
+             packet.extend_from_slice(&clip_bytes);
+-            s.kept = Some((Kept { bones: bones_only, clips: clip_bytes, me, connection: crate::net::connection() }, Instant::now()));
++            if !gesture_pose::tumble::rolling() {
++                s.kept = Some((Kept { bones: bones_only, clips: clip_bytes, me, connection: crate::net::connection() }, Instant::now()));
++            }
+             s.bytes = Some(packet.len());
+             s.last = Some(Instant::now());
+             s.seq = crate::net::rising_seq(s.seq);
+@@ -1030,6 +1057,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
+             crate::combat::fall::pose_sent(client,me,seq,sampled);
+         }
+     }
++    if alive && let Some((skeleton, bones)) = own_rig(me) { learning.insert(skeleton, bones); }
+     send_npcs(m, client, view, &mut learning);
+     // Skeletons no longer sent drop out with the rest, now and then.
+     if learning.len() > 64 { learning.clear() }
+@@ -1115,6 +1143,15 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
+     }
+ }
+ 
++fn own_rig(me: Guid) -> Option<(usize, Arc<Bones>)> {
++    static LOOKED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
++    let mut looked = LOOKED.lock().ok()?;
++    if looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { return None }
++    *looked = Some(Instant::now());
++    let (shared, print) = rig_of(me)?;
++    Some((pool::with_skeleton(me, |s| s)?, bones_of(print, shared)))
++}
++
+ /// The players whose own movements arrive.
+ static SENDS: std::sync::Mutex<Vec<(u32,Guid,Instant)>> = std::sync::Mutex::new(Vec::new());
+ 
+diff --git a/mods/sixm/src/pose/grapple.rs b/mods/sixm/src/pose/grapple.rs
+index f4d74a16..e45c78fe 100644
+--- a/mods/sixm/src/pose/grapple.rs
++++ b/mods/sixm/src/pose/grapple.rs
+@@ -391,6 +391,7 @@ fn eligible<'a>(
+         || !crate::story::free(m)
+         || crate::scene::alone()
+         || crate::tp::busy()
++        || super::gesture_pose::tumble::rolling()
+         || crate::resources::race_grid_busy()
+         || crate::god::on()
+         || game::in_any_vehicle(m, me) != Some(false)
+diff --git a/mods/sixm/src/puppets.rs b/mods/sixm/src/puppets.rs
+index a2c0f965..d6f2331d 100644
+--- a/mods/sixm/src/puppets.rs
++++ b/mods/sixm/src/puppets.rs
+@@ -390,6 +390,8 @@ const AIM_HOLD: Duration = Duration::from_millis(500);
+ /// with which weapon.
+ type AimKept = (Instant, [f32; 3], u64);
+ 
++const AIM_FACED_DEG: f32 = 60.0;
++
+ /// Where a copy aims this frame, if its weapon is up: its owner's aim point
+ /// while they aim or fire, and the last one for [`AIM_HOLD`] after. A
+ /// reload, another weapon, a fall, a death or a seat lowers it at once.
+@@ -400,8 +402,12 @@ fn weapon_up(kept: &mut Option<AimKept>, s: &PlayerState, now: Instant) -> Optio
+     }
+     let lowered = s.vehicle != 0 || s.health <= 0
+         || s.flags & (flags::RELOADING | flags::RAGDOLL | flags::DEAD | flags::IN_VEHICLE) != 0;
++    let faces = |aim: [f32; 3]| {
++        let course = crate::walk::heading_of([aim[0] - s.pos[0], aim[1] - s.pos[1]]);
++        crate::walk::heading_delta_deg(course, s.heading).abs() <= AIM_FACED_DEG
++    };
+     match *kept {
+-        Some((at, aim, weapon)) if !lowered && weapon == s.weapon && now.saturating_duration_since(at) < AIM_HOLD => Some(aim),
++        Some((at, aim, weapon)) if !lowered && faces(aim) && weapon == s.weapon && now.saturating_duration_since(at) < AIM_HOLD => Some(aim),
+         _ => {
+             *kept = None;
+             None
+@@ -431,6 +437,25 @@ fn a_copy_keeps_its_weapon_up_through_the_gaps_in_its_owners_aiming() {
+     assert_eq!(kept, None);
+ }
+ 
++#[test]
++fn a_copy_stops_aiming_once_its_owner_has_turned_away() {
++    let t = Instant::now();
++    let later = t + Duration::from_millis(50);
++    let pos = [100.0, -40.0, 3.0];
++    for heading in [0.0, 90.0, 200.0, 350.0f32] {
++        let [x, y, _] = world::forward(0.0, heading.to_radians());
++        let aim = [pos[0] + x * 60.0, pos[1] + y * 60.0, 3.6];
++        let up = PlayerState { flags: flags::AIMING, aim, pos, heading, weapon: 7, health: 200, ..Default::default() };
++        for (turn, held) in [(0.0, true), (40.0, true), (-40.0, true), (90.0, false), (-90.0, false), (180.0, false)] {
++            let mut kept = None;
++            assert_eq!(weapon_up(&mut kept, &up, t), Some(aim));
++            let heading = (heading + turn as f32).rem_euclid(360.0);
++            let gap = PlayerState { flags: 0, aim: [0.0; 3], heading, ..up };
++            assert_eq!(weapon_up(&mut kept, &gap, later), held.then_some(aim), "{heading} {turn}");
++        }
++    }
++}
++
+ #[test]
+ fn a_reload_another_weapon_or_a_fall_lowers_the_weapon_at_once() {
+     let t = Instant::now();
+@@ -3757,15 +3782,17 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
+                 && c.record(now, action, hp, Some(i), p.eligible_fall, &mut hits)
+             {
+                 // Contact starts now; do not wait for the damage/fall sum.
++                let rolling = head_down(m, p.ped.guid(), newest);
+                 if let Some(actor) = local_frame
+                     && c.own_blow(action, i, *id)
+                 {
+                     throws.push((actor, *id));
+-                    if !i.ragdoll && let Some(ped) = p.ped.guid() {
++                    if !i.ragdoll && !rolling && let Some(ped) = p.ped.guid() {
+                         start_flinch(&mut p, actor, ped, now);
+                     }
+                 }
+                 begin_melee(&mut p, now);
++                if rolling { p.hit_visual = None; }
+             }
+         }
+         if before.is_some() && before != p.ped.guid() {
+@@ -4505,6 +4532,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
+         || if npc { None } else { world::melee_level(m, ped) });
+     if rise && p.struck_at.is_none() && p.action.is_some() {
+         begin_melee(p, now);
++        if !npc && head_down(m, Some(ped), s) { p.hit_visual = None; }
+     }
+     let reacting = struck_now || reaction(p, ped);
+     finish_hit(p, reacting, Instant::now());
+@@ -6020,6 +6048,12 @@ fn advance_melee(p: &mut Puppet, now: Instant, grounded: bool, active: bool) ->
+     reclaim
+ }
+ 
++fn head_down(m: &Mod, ped: Option<Guid>, s: &PlayerState) -> bool {
++    if s.vehicle != 0 || s.flags & (flags::RAGDOLL | flags::DEAD | flags::IN_VEHICLE) != 0 { return false; }
++    let bone = |ped| larp_mod_api::script::ped::get_ped_bone_coords(m, ped, crate::nameplates::HEAD_BONE, larp_mod_api::Vector3::new(0., 0., 0.));
++    ped.and_then(|ped| Some(bone(ped)?.z < larp_mod_api::game::coords(m, ped)?.z)).unwrap_or(false)
++}
++
+ fn begin_melee(p: &mut Puppet, now: Instant) {
+     if p.handback == Handback::Pending || p.handback.guarding(now) { return; }
+     p.handback = Handback::Pending;
+diff --git a/mods/sixm/src/race.rs b/mods/sixm/src/race.rs
+index 52a68d22..c047479d 100644
+--- a/mods/sixm/src/race.rs
++++ b/mods/sixm/src/race.rs
+@@ -710,7 +710,7 @@ pub(crate) fn ground_fits(z: f32, ground: f32) -> bool {
+ 
+ /// The ground under `pos` (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`: the place,
+ /// then where it writes the height and the slope).
+-fn ground_under(m: &Mod, pos: Pos) -> Option<f32> {
++pub(crate) fn ground_under(m: &Mod, pos: Pos) -> Option<f32> {
+     let mut z = [f32::NAN; 8];
+     let mut normal = [0.0f32; 8];
+     let from = Vector3::new(pos[0], pos[1], pos[2] + GROUND_ABOVE);
+diff --git a/mods/sixm/src/world.rs b/mods/sixm/src/world.rs
+index 4c1e651d..f955980e 100644
+--- a/mods/sixm/src/world.rs
++++ b/mods/sixm/src/world.rs
+@@ -451,6 +451,59 @@ pub fn set_coords_no_offset(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
+     m.call(n::SET_ENTITY_COORDS_NO_OFFSET, &args).map(|_| ())
+ }
+ 
++/// What a probe stops at: the map, vehicles, people, objects and glass, not plants.
++const SOLID: i32 = 1 | 2 | 4 | 8 | 16 | 64;
++/// And what it passes: things without collision.
++const PASSES: i32 = 4;
++
++/// Whether nothing solid stands on the line between two places, but `ignore` and
++/// what it carries. `None` when the game gives no answer.
++pub fn clear_between(m: &Mod, from: Vector3, to: Vector3, ignore: Guid) -> Option<bool> {
++    let mut from = from;
++    for _ in 0..3 {
++        let Some((at, thing)) = first_hit(m, from, to, ignore)? else { return Some(true) };
++        let holder = || m.call(n::GET_ENTITY_ATTACHED_TO, &Args::new().guid(thing)).map(|r| r.guid());
++        if !thing.is_some() || holder() != Some(ignore) {
++            return Some(false);
++        }
++        let left = at.distance(to);
++        if left < 0.05 {
++            return Some(true);
++        }
++        let past = 0.03 / left;
++        from = Vector3::new(at.x + (to.x - at.x) * past, at.y + (to.y - at.y) * past, at.z + (to.z - at.z) * past);
++    }
++    None
++}
++
++/// The first solid thing on a line and where it is
++/// (`START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE`, then its result, whose
++/// cells the game writes 16 bytes at a time).
++fn first_hit(m: &Mod, from: Vector3, to: Vector3, ignore: Guid) -> Option<Option<(Vector3, Guid)>> {
++    #[repr(align(16))]
++    struct Cells([[u64; 2]; 4]);
++    let args = Args::new().vector(from).vector(to).int(SOLID).guid(ignore).int(PASSES);
++    let probe = m.call(n::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, &args)?.int();
++    if probe <= 0 {
++        return None;
++    }
++    let mut out = Cells([[0; 2]; 4]);
++    let [hit, end, normal, entity] = &mut out.0;
++    let args = Args::new()
++        .int(probe)
++        .ptr(hit.as_mut_ptr())
++        .ptr(end.as_mut_ptr())
++        .ptr(normal.as_mut_ptr())
++        .ptr(entity.as_mut_ptr())
++        .bool(false);
++    if m.call(n::GET_SHAPE_TEST_RESULT, &args)?.int() != 2 {
++        return None;
++    }
++    let [[hit, _], [xy, z], _, [low, high]] = out.0;
++    let at = Vector3::new(f32::from_bits(xy as u32), f32::from_bits((xy >> 32) as u32), f32::from_bits(z as u32));
++    Some((hit & 0xff != 0).then_some((at, Guid { low, high })))
++}
++
+ /// Aligns `entity` to `to` and `degrees` without ground-height adjustment while keeping tasks
+ /// (`_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET`, heading in radians).
+ pub fn set_coords_heading_no_offset(m: &Mod, entity: Guid, to: Vector3, degrees: f32) -> Option<()> {
+@@ -1379,7 +1432,7 @@ pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
+ }
+ 
+ /// How far along the camera's view the aim point is taken to be (m).
+-const AIM_REACH: f32 = 60.0;
++pub(crate) const AIM_REACH: f32 = 60.0;
+ 
+ /// The player's weapon bits (aiming, shooting, reloading) and, while aiming
+ /// or shooting, the point aimed at: along the rendered camera's view.

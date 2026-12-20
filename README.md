@@ -19,7 +19,8 @@ This is source code to add to your server, not a ready-made mod.
 | `src/roll.rs` | Keys, direction, speed, walls and ledges |
 | `src/tumble.rs` | The animation |
 | `src/pose/whole.rs` | Turns a finished skeleton in one go. Used as a safety net |
-| `fastermp.patch` | The small edits to FasterMP's own files |
+| `fastermp.patch` | The small edits to FasterMP's own files, for build 196 |
+| `fastermp-main.patch` | The same edits for FasterMP's newer source, which has the `Target` key |
 
 ## Add it
 
@@ -29,6 +30,8 @@ You need [Git](https://git-scm.com), [Rust](https://rustup.rs), the Visual Studi
 Copy-Item -Recurse -Force "C:\path\to\combat-roll\src\*" mods\sixm\src\
 git apply "C:\path\to\combat-roll\fastermp.patch"
 ```
+
+Use `fastermp-main.patch` instead if `mods\sixm\src\keys.rs` has `Target` in it. FasterMP added that key on 20 December 2026 (commit `fe508e22`). Apply only one of the two.
 
 Check it:
 
@@ -93,7 +96,7 @@ For testing, `roll 2` in FasterMP's F9 console switches to turning only the fini
 ## What has been tested
 
 - Tested in the game, by the player who rolls, in a mod based on FasterMP build 196 on Windows.
-- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `5ec36492` of 20 December 2026.
+- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `5ec36492` with `fastermp.patch`, and on commit `fbed1a4c` with `fastermp-main.patch`. Both newer commits are from 20 December 2026.
 - Not checked in the game yet: the newer wall and ground checks, which look ahead before every step.
 - Not confirmed in the game yet: how the roll looks to other players. They should see it through FasterMP's pose sharing.
 
