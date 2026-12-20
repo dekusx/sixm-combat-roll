@@ -1531,25 +1531,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn writes_the_frames_for_a_picture() {
-        let Some(file) = std::env::var_os("SIXM_ROLL_FRAMES") else { return };
-        let person = person();
-        let mut text = format!("ground {}\n", person.rig.ground);
-        for (i, above) in person.parents.iter().enumerate() {
-            text += &format!("bone {i} {}\n", above.map_or(-1, |a| a as i32));
-        }
-        for way in WAYS {
-            for i in 0..=12 {
-                let posed = person.posed(SECONDS * i as f32 / 12., way.to_radians());
-                text += &format!("frame {way} {i}");
-                for p in posed {
-                    text += &format!(" {:.4} {:.4} {:.4}", p[0], p[1], p[2]);
-                }
-                text += "\n";
-            }
-        }
-        std::fs::write(file, text).unwrap();
-    }
 }
