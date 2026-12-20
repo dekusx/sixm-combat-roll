@@ -1,5 +1,5 @@
 diff --git a/mods/sixm/src/gesture_pose.rs b/mods/sixm/src/gesture_pose.rs
-index 8884820..c4f4377 100644
+index 8884820f..c4f43772 100644
 --- a/mods/sixm/src/gesture_pose.rs
 +++ b/mods/sixm/src/gesture_pose.rs
 @@ -12,6 +12,9 @@ use std::sync::{
@@ -39,7 +39,7 @@ index 8884820..c4f4377 100644
              .and_then(|i| usize::try_from(i).ok())
              .ok_or("head index")?;
 diff --git a/mods/sixm/src/keys.rs b/mods/sixm/src/keys.rs
-index 9e731d4..8d4ebe3 100644
+index 56a4b195..47b4371f 100644
 --- a/mods/sixm/src/keys.rs
 +++ b/mods/sixm/src/keys.rs
 @@ -37,10 +37,11 @@ pub enum Action {
@@ -85,10 +85,10 @@ index 9e731d4..8d4ebe3 100644
          let (p, _) = assign(&d, Talk, false, 0x05).unwrap();
          let (p, moved) = assign(&p, Talk, false, b'H' as u32).unwrap();
 diff --git a/mods/sixm/src/lib.rs b/mods/sixm/src/lib.rs
-index 3f24e9e..bcc9451 100644
+index 170f3a8f..6d020e76 100644
 --- a/mods/sixm/src/lib.rs
 +++ b/mods/sixm/src/lib.rs
-@@ -192,6 +192,7 @@ mod server_radio;
+@@ -180,6 +180,7 @@ mod server_radio;
  mod keys;
  mod microphones;
  mod ride;
@@ -96,7 +96,7 @@ index 3f24e9e..bcc9451 100644
  #[cfg(windows)]
  mod voice;
  #[cfg(windows)]
-@@ -556,6 +557,7 @@ fn main(m: Mod, provider: *const ()) {
+@@ -541,6 +542,7 @@ fn main(m: Mod, provider: *const ()) {
          timed(&ticker, "net", || net::tick(&ticker));
          if discord::available() { discord::sample(net::joined(), story::active(&ticker), net::discord()); }
          timed(&ticker, "tp", || tp::tick(&ticker));
@@ -104,7 +104,7 @@ index 3f24e9e..bcc9451 100644
          noclip::tick(&ticker);
          sky_cam::tick(&ticker);
          killer_cam::tick(&ticker);
-@@ -617,6 +619,7 @@ fn main(m: Mod, provider: *const ()) {
+@@ -601,6 +603,7 @@ fn main(m: Mod, provider: *const ()) {
      m.on_unload(ending::unhook);
      crash_place::start(&m);
      m.on_unload(crash_place::stop);
@@ -112,7 +112,7 @@ index 3f24e9e..bcc9451 100644
      m.on_unload(pose::unhook);
      m.on_unload(anim::unhook);
      m.on_unload(game_home::unhook);
-@@ -1004,6 +1007,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
+@@ -980,6 +983,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
              (Some("servers"), Some(arg @ ("on" | "off"))) => discord::save_servers(m, arg == "on"),
              _ => Err("discord on|off, or discord servers on|off".into()),
          },
@@ -121,10 +121,10 @@ index 3f24e9e..bcc9451 100644
          "rebinds" | "settings" => {menu::open_rebinds(m,line.split_whitespace().next()==Some("rebinds"));Ok("FasterMP settings opened.".into())},
          "ride" => ride::get_in(m),
 diff --git a/mods/sixm/src/net.rs b/mods/sixm/src/net.rs
-index d870c26..392e3d9 100644
+index adb25153..c9186bbd 100644
 --- a/mods/sixm/src/net.rs
 +++ b/mods/sixm/src/net.rs
-@@ -992,6 +992,11 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
+@@ -991,6 +991,11 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
              let (weapon_bits, aim) = world::aim_state(m, player, SHOT.swap(false, Ordering::Relaxed));
              s.flags |= weapon_bits;
              s.aim = aim;
@@ -137,7 +137,7 @@ index d870c26..392e3d9 100644
                  s.flags |= flags::CROUCHING;
              }
 diff --git a/mods/sixm/src/pose.rs b/mods/sixm/src/pose.rs
-index 82b2d07..4664c54 100644
+index 82b2d07b..4664c54b 100644
 --- a/mods/sixm/src/pose.rs
 +++ b/mods/sixm/src/pose.rs
 @@ -36,6 +36,7 @@ use crate::{pool, puppets};
@@ -268,7 +268,7 @@ index 82b2d07..4664c54 100644
  static SENDS: std::sync::Mutex<Vec<(u32,Guid,Instant)>> = std::sync::Mutex::new(Vec::new());
  
 diff --git a/mods/sixm/src/pose/grapple.rs b/mods/sixm/src/pose/grapple.rs
-index f4d74a1..e45c78f 100644
+index f4d74a16..e45c78fe 100644
 --- a/mods/sixm/src/pose/grapple.rs
 +++ b/mods/sixm/src/pose/grapple.rs
 @@ -391,6 +391,7 @@ fn eligible<'a>(
@@ -280,7 +280,7 @@ index f4d74a1..e45c78f 100644
          || crate::god::on()
          || game::in_any_vehicle(m, me) != Some(false)
 diff --git a/mods/sixm/src/puppets.rs b/mods/sixm/src/puppets.rs
-index ec38b92..9b63a7e 100644
+index ec38b922..9b63a7e6 100644
 --- a/mods/sixm/src/puppets.rs
 +++ b/mods/sixm/src/puppets.rs
 @@ -329,6 +329,8 @@ const AIM_HOLD: Duration = Duration::from_millis(500);
@@ -373,7 +373,7 @@ index ec38b92..9b63a7e 100644
      if p.handback == Handback::Pending || p.handback.guarding(now) { return; }
      p.handback = Handback::Pending;
 diff --git a/mods/sixm/src/race.rs b/mods/sixm/src/race.rs
-index 5a35a23..fe2939c 100644
+index 5a35a238..fe2939c6 100644
 --- a/mods/sixm/src/race.rs
 +++ b/mods/sixm/src/race.rs
 @@ -705,7 +705,7 @@ pub(crate) fn ground_fits(z: f32, ground: f32) -> bool {
@@ -386,10 +386,70 @@ index 5a35a23..fe2939c 100644
      let mut normal = [0.0f32; 8];
      let from = Vector3::new(pos[0], pos[1], pos[2] + GROUND_ABOVE);
 diff --git a/mods/sixm/src/world.rs b/mods/sixm/src/world.rs
-index f8e7d43..ceeabfd 100644
+index 2e1cf3a6..bc62094f 100644
 --- a/mods/sixm/src/world.rs
 +++ b/mods/sixm/src/world.rs
-@@ -1306,7 +1306,7 @@ pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
+@@ -379,6 +379,59 @@ pub fn set_coords_no_offset(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
+     m.call(n::SET_ENTITY_COORDS_NO_OFFSET, &args).map(|_| ())
+ }
+ 
++/// What a probe stops at: the map, vehicles, people, objects and glass, not plants.
++const SOLID: i32 = 1 | 2 | 4 | 8 | 16 | 64;
++/// And what it passes: things without collision.
++const PASSES: i32 = 4;
++
++/// Whether nothing solid stands on the line between two places, but `ignore` and
++/// what it carries. `None` when the game gives no answer.
++pub fn clear_between(m: &Mod, from: Vector3, to: Vector3, ignore: Guid) -> Option<bool> {
++    let mut from = from;
++    for _ in 0..3 {
++        let Some((at, thing)) = first_hit(m, from, to, ignore)? else { return Some(true) };
++        let holder = || m.call(n::GET_ENTITY_ATTACHED_TO, &Args::new().guid(thing)).map(|r| r.guid());
++        if !thing.is_some() || holder() != Some(ignore) {
++            return Some(false);
++        }
++        let left = at.distance(to);
++        if left < 0.05 {
++            return Some(true);
++        }
++        let past = 0.03 / left;
++        from = Vector3::new(at.x + (to.x - at.x) * past, at.y + (to.y - at.y) * past, at.z + (to.z - at.z) * past);
++    }
++    None
++}
++
++/// The first solid thing on a line and where it is
++/// (`START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE`, then its result, whose
++/// cells the game writes 16 bytes at a time).
++fn first_hit(m: &Mod, from: Vector3, to: Vector3, ignore: Guid) -> Option<Option<(Vector3, Guid)>> {
++    #[repr(align(16))]
++    struct Cells([[u64; 2]; 4]);
++    let args = Args::new().vector(from).vector(to).int(SOLID).guid(ignore).int(PASSES);
++    let probe = m.call(n::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, &args)?.int();
++    if probe <= 0 {
++        return None;
++    }
++    let mut out = Cells([[0; 2]; 4]);
++    let [hit, end, normal, entity] = &mut out.0;
++    let args = Args::new()
++        .int(probe)
++        .ptr(hit.as_mut_ptr())
++        .ptr(end.as_mut_ptr())
++        .ptr(normal.as_mut_ptr())
++        .ptr(entity.as_mut_ptr())
++        .bool(false);
++    if m.call(n::GET_SHAPE_TEST_RESULT, &args)?.int() != 2 {
++        return None;
++    }
++    let [[hit, _], [xy, z], _, [low, high]] = out.0;
++    let at = Vector3::new(f32::from_bits(xy as u32), f32::from_bits((xy >> 32) as u32), f32::from_bits(z as u32));
++    Some((hit & 0xff != 0).then_some((at, Guid { low, high })))
++}
++
+ /// Aligns `entity` to `to` and `degrees` without ground-height adjustment while keeping tasks
+ /// (`_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET`, heading in radians).
+ pub fn set_coords_heading_no_offset(m: &Mod, entity: Guid, to: Vector3, degrees: f32) -> Option<()> {
+@@ -1285,7 +1338,7 @@ pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
  }
  
  /// How far along the camera's view the aim point is taken to be (m).

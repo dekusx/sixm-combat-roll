@@ -1,6 +1,6 @@
 use super::{Bone, conj, mul, parent, shape, turn};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -66,8 +66,48 @@ impl Kept {
     }
 }
 
-static KEPT: Mutex<Option<HashMap<usize, Kept>>> = Mutex::new(None);
+static KEPT: Mutex<Option<HashMap<usize, Arc<Kept>>>> = Mutex::new(None);
 static TURNED: AtomicUsize = AtomicUsize::new(0);
+
+/// The lock is for looking up and swapping an entry only. Bones are read and
+/// written outside it: every other skeleton takes it too while one rolls.
+fn all() -> MutexGuard<'static, Option<HashMap<usize, Arc<Kept>>>> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn kept_of(skeleton: usize) -> Option<Arc<Kept>> {
+    look(skeleton).0
+}
+
+fn look(skeleton: usize) -> (Option<Arc<Kept>>, bool) {
+    if TURNED.load(Ordering::Acquire) == 0 {
+        return (None, false);
+    }
+    let guard = all();
+    let Some(all) = guard.as_ref() else { return (None, false) };
+    (all.get(&skeleton).cloned(), all.values().any(|kept| kept.at.elapsed() >= LASTS))
+}
+
+fn keep(skeleton: usize, new: Option<Kept>) {
+    let new = new.map(Arc::new);
+    let mut stale = Vec::new();
+    let mut guard = all();
+    let all = guard.get_or_insert_with(HashMap::new);
+    let old = match new {
+        Some(new) => all.insert(skeleton, new),
+        None => all.remove(&skeleton),
+    };
+    all.retain(|_, kept| {
+        let fresh = kept.at.elapsed() < LASTS;
+        if !fresh {
+            stale.push(kept.clone());
+        }
+        fresh
+    });
+    TURNED.store(all.len(), Ordering::Release);
+    drop(guard);
+    drop((old, stale));
+}
 
 fn bits(bone: &Bone) -> [u32; 7] {
     [bone.q[0], bone.q[1], bone.q[2], bone.q[3], bone.t[0], bone.t[1], bone.t[2]].map(f32::to_bits)
@@ -79,23 +119,25 @@ fn usable(bone: &Bone) -> bool {
 }
 
 pub(crate) fn clear() {
-    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let old = all().take();
+    drop(old);
     TURNED.store(0, Ordering::Release);
 }
 
 pub(in crate::pose) unsafe fn before(skeleton: usize) {
-    if TURNED.load(Ordering::Acquire) == 0 {
-        return;
-    }
-    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(kept) = kept.as_ref().and_then(|all| all.get(&skeleton)) else { return };
+    let Some(kept) = kept_of(skeleton) else { return };
     unsafe {
         let Some((buffer, _, n)) = shape(skeleton) else { return };
-        if !kept.holds(buffer, n) {
-            return;
+        if kept.holds(buffer, n) {
+            put_back(&kept);
         }
-        let local = buffer as *mut Bone;
-        let composed = local.add(n + 1);
+    }
+}
+
+unsafe fn put_back(kept: &Kept) {
+    let local = kept.buffer as *mut Bone;
+    unsafe {
+        let composed = local.add(kept.pairs.len() + 1);
         for (i, pair) in kept.pairs.iter().enumerate() {
             if bits(&composed.add(i).read()) == bits(&pair.ours) {
                 composed.add(i).write(pair.game);
@@ -114,28 +156,37 @@ pub(in crate::pose) unsafe fn after(
     wanted: impl FnOnce(&[Bone]) -> Option<Rigid>,
 ) -> Option<Summary> {
     let (buffer, shared, n) = unsafe { shape(skeleton) }?;
-    let local = buffer as *mut Bone;
-    let composed = unsafe { local.add(n + 1) };
+    let composed = unsafe { (buffer as *const Bone).add(n + 1) };
     let rigid = (n > 0).then(|| wanted(unsafe { std::slice::from_raw_parts(composed, n) })).flatten();
-    if rigid.is_none() && TURNED.load(Ordering::Acquire) == 0 {
-        return None;
-    }
-    let mut guard = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let all = guard.get_or_insert_with(HashMap::new);
-    all.retain(|&other, kept| kept.at.elapsed() < LASTS && (other != skeleton || rigid.is_some()));
+    let (was, stale) = look(skeleton);
     let Some(rigid) = rigid else {
-        TURNED.store(all.len(), Ordering::Release);
+        if was.is_some() || stale {
+            keep(skeleton, None);
+        }
         return None;
     };
-    let was = all.remove(&skeleton).filter(|kept| kept.holds(buffer, n));
+    let was = was.filter(|kept| kept.holds(buffer, n));
+    let (pairs, summary) = unsafe { turn_all(skeleton, (buffer, shared, n), was.as_deref(), rigid) };
+    keep(skeleton, Some(Kept { buffer, at: Instant::now(), pairs }));
+    Some(summary)
+}
+
+unsafe fn turn_all(
+    skeleton: usize,
+    (buffer, shared, n): (usize, usize, usize),
+    was: Option<&Kept>,
+    rigid: Rigid,
+) -> (Vec<Pair>, Summary) {
+    let local = buffer as *mut Bone;
     let mut summary = Summary { bones: n, worn: n - shared, ..Summary::default() };
     let mut pairs = Vec::with_capacity(n);
     unsafe {
+        let composed = local.add(n + 1);
         for i in 0..n {
             let game = composed.add(i).read();
             let loose = parent(skeleton, shared, i).is_none();
             summary.loose += usize::from(loose && i >= shared);
-            let left = was.as_ref().is_some_and(|was| {
+            let left = was.is_some_and(|was| {
                 let pair = &was.pairs[i];
                 bits(&pair.game) != bits(&pair.ours) && bits(&pair.game) == bits(&game)
             });
@@ -156,17 +207,11 @@ pub(in crate::pose) unsafe fn after(
             pairs.push(Pair { game, ours, local });
         }
     }
-    all.insert(skeleton, Kept { buffer, at: Instant::now(), pairs });
-    TURNED.store(all.len(), Ordering::Release);
-    Some(summary)
+    (pairs, summary)
 }
 
 pub(in crate::pose) unsafe fn steady(skeleton: usize, buffer: usize, n: usize) -> Option<Vec<Bone>> {
-    if TURNED.load(Ordering::Acquire) == 0 {
-        return None;
-    }
-    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let kept = kept.as_ref()?.get(&skeleton).filter(|kept| kept.holds(buffer, n))?;
+    let kept = kept_of(skeleton).filter(|kept| kept.holds(buffer, n))?;
     Some(kept.pairs.iter().map(|pair| pair.ours).collect())
 }
 
@@ -350,7 +395,7 @@ mod tests {
             assert!(after(game.skeleton(), |_| None).is_none());
         }
         assert!(game.composed().iter().zip(&bones).all(|(a, b)| near(a, b)));
-        assert!(KEPT.lock().unwrap().as_ref().is_none_or(|all| !all.contains_key(&game.skeleton())));
+        assert!(kept_of(game.skeleton()).is_none());
     }
 
     #[test]
@@ -438,8 +483,55 @@ mod tests {
         unsafe { before(game.skeleton()) };
         assert_eq!(game.composed()[1].t, here);
         clear();
-        assert_eq!(TURNED.load(Ordering::Acquire), 0);
+        assert!(kept_of(game.skeleton()).is_none());
         assert!(unsafe { steady(game.skeleton(), buffer, 5) }.is_none());
+    }
+
+    #[test]
+    fn no_bone_is_read_or_written_under_the_lock() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let (bones, parents) = body();
+        let game = fake::Game::new(&bones, &parents, 3);
+        let rigid = Rigid { turn: around(1.), at: [0.; 3] };
+        let shape = unsafe { shape(game.skeleton()) }.unwrap();
+        let locked = all();
+        let (pairs, summary) = unsafe { turn_all(game.skeleton(), shape, None, rigid) };
+        assert_eq!(summary.bones, 5);
+        assert!(near(&game.composed()[2], &rigid.bone(&bones[2])));
+        unsafe { put_back(&Kept { buffer: shape.0, at: Instant::now(), pairs }) };
+        assert!(game.composed().iter().zip(&bones).all(|(a, b)| near(a, b)));
+        drop(locked);
+    }
+
+    #[test]
+    fn another_skeleton_leaves_the_rolling_one_alone() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let (bones, parents) = body();
+        let game = fake::Game::new(&bones, &parents, 3);
+        let other = fake::Game::new(&bones, &parents, 3);
+        let rigid = Rigid { turn: around(1.), at: [0.; 3] };
+        unsafe {
+            after(game.skeleton(), |_| Some(rigid)).unwrap();
+            before(other.skeleton());
+            assert!(after(other.skeleton(), |_| None).is_none());
+        }
+        assert!(other.composed().iter().zip(&bones).all(|(a, b)| near(a, b)));
+        assert!(kept_of(game.skeleton()).is_some() && kept_of(other.skeleton()).is_none());
+        unsafe { after(game.skeleton(), |_| None) };
+        assert!(kept_of(game.skeleton()).is_none());
+    }
+
+    #[test]
+    fn what_a_body_that_went_left_is_cleared_by_any_other() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(at) = Instant::now().checked_sub(2 * LASTS) else { return };
+        let (bones, parents) = body();
+        let other = fake::Game::new(&bones, &parents, 3);
+        let gone = usize::MAX;
+        all().get_or_insert_with(HashMap::new).insert(gone, Arc::new(Kept { buffer: 0, at, pairs: Vec::new() }));
+        TURNED.fetch_add(1, Ordering::AcqRel);
+        assert!(unsafe { after(other.skeleton(), |_| None) }.is_none());
+        assert!(!all().as_ref().unwrap().contains_key(&gone));
     }
 
     #[test]

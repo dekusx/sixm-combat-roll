@@ -6,7 +6,7 @@ A combat roll for GTA VI, in the style of GTA 5's.
 
 - Rolls in every direction: forward, sideways, diagonally and backward.
 - The body, clothes and hair turn together.
-- Follows the ground, and stops at walls and ledges.
+- Follows the ground, and stops at walls, ledges and where the ground can't be read.
 - Works standing, walking, running and aiming. While you aim, you keep facing your target.
 - Needs no animation file. The movement is calculated from the character's own skeleton.
 
@@ -36,7 +36,7 @@ Check it:
 cargo test -p sixm --lib -- roll:: tumble:: whole::
 ```
 
-32 tests should pass. If it says 0 passed, the patch was not applied.
+39 tests should pass. If it says 0 passed, the patch was not applied.
 
 ## Give it to your players
 
@@ -65,6 +65,7 @@ The movement keys are read as W, A, S and D. For another layout, such as AZERTY,
 | Speed during the roll | `pace` and `FASTEST` in `roll.rs` |
 | Wait between two rolls | `AGAIN` in `roll.rs` |
 | Highest drop it will roll off, in metres | `LEDGE` in `roll.rs` |
+| Highest step it will roll up, in metres | `CLIMB` in `roll.rs` |
 | The poses | `FORWARD` and `BACK` in `tumble.rs` |
 
 One of the tests checks how far the roll carries you. If you change the length or the speed a lot, change its limits too.
@@ -92,7 +93,8 @@ For testing, `roll 2` in FasterMP's F9 console switches to turning only the fini
 ## What has been tested
 
 - Tested in the game, by the player who rolls, in a mod based on FasterMP build 196 on Windows.
-- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `94bfa5f1` of 20 December 2026.
+- The roll's own tests pass on FasterMP build 196 (commit `b26a6e4c`) and on commit `5ec36492` of 20 December 2026.
+- Not checked in the game yet: the newer wall and ground checks, which look ahead before every step.
 - Not confirmed in the game yet: how the roll looks to other players. They should see it through FasterMP's pose sharing.
 
 ## Adding it by hand
@@ -108,10 +110,10 @@ If `git apply` fails, try `git apply --3way`. If that fails too, copy the three 
 | `pose/grapple.rs` | Don't start a grapple during a roll |
 | `net.rs` | Keep telling other players you are aiming during an aimed roll |
 | `puppets.rs` | Let a rolling copy of a player finish when it is hit, and lower its weapon once its owner turns away |
-| `race.rs`, `world.rs` | Make `ground_under` and `AIM_REACH` visible to the roll |
+| `race.rs`, `world.rs` | Make `ground_under` and `AIM_REACH` visible to the roll, and add `clear_between`, which asks the game whether something stands in the way |
 
 ## Licence
 
 [GPL-3.0-or-later](LICENSE), like FasterMP. If you give a mod with this code to others, you must offer them its source too.
 
-Based on [FasterMP](https://github.com/traidy2222/FasterMP) by traidy2222 and contributors. The roll was added, and the files named in the patch were changed, in December 2026. No game files are included. Not affiliated with Rockstar Games, Take-Two Interactive or the FasterMP project.
+Based on [FasterMP](https://github.com/traidy2222/FasterMP) by traidy2222 and contributors. The roll was added, and the files named in the patch were changed, in December 2026. The calls that ask the game about walls are the ones [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT) uses. No game files are included. Not affiliated with Rockstar Games, Take-Two Interactive or the FasterMP project.

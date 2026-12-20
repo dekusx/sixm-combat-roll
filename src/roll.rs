@@ -10,6 +10,12 @@ const AGAIN: Duration = Duration::from_millis(250);
 const FASTEST: f32 = 6.5;
 const TURN: f32 = 12.;
 const LEDGE: f32 = 0.7;
+const CLIMB: f32 = 0.45;
+const REACH: f32 = 0.35;
+const SIDE: f32 = 0.25;
+const HEIGHTS: [f32; 3] = [-0.5, -0.1, 0.3];
+const FEET: std::ops::Range<f32> = 0.4..1.6;
+const READY_FOR: Duration = Duration::from_millis(500);
 const AIM_AGAIN: f32 = 0.72;
 
 struct Roll {
@@ -23,15 +29,17 @@ struct Roll {
     put: Option<Vector3>,
     step: f32,
     pushed_back: u8,
-    gliding: bool,
+    stopped: Option<&'static str>,
 }
 
 struct State {
     now: Option<Roll>,
     ended: Option<Instant>,
+    ready: Option<(Guid, Instant, bool)>,
+    next: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { now: None, ended: None });
+static STATE: Mutex<State> = Mutex::new(State { now: None, ended: None, ready: None, next: false });
 
 fn pace(entered: f32, t: f32) -> f32 {
     let entered = entered.clamp(0., FASTEST);
@@ -94,6 +102,14 @@ fn aiming(m: &Mod) -> bool {
     m.call(n::IS_PLAYER_FREE_AIMING, &Args::new().int(0)).is_some_and(|r| r.bool())
 }
 
+fn jump_pressed(m: &Mod) -> bool {
+    let action = || {
+        let args = Args::new().int(crate::control_actions::PLAYER).hash(crate::control_actions::action("jump")?);
+        m.call(n::IS_CONTROL_JUST_PRESSED, &args).map(|r| r.bool())
+    };
+    m.key_pressed(vk::SPACE) || pad_source::pressed(m, pad::A) || action() == Some(true)
+}
+
 fn block(m: &Mod, names: &[&str]) {
     for action in names.iter().filter_map(|name| crate::control_actions::action(name)) {
         let args = Args::new().int(crate::control_actions::PLAYER).hash(action).bool(false);
@@ -148,29 +164,69 @@ fn let_go(state: &mut State) {
     tumble::let_go();
 }
 
+fn rise(z: f32, below: Option<f32>, next: Option<f32>, beyond: Option<f32>) -> Result<f32, &'static str> {
+    let (Some(below), Some(next), Some(beyond)) = (below, next, beyond) else { return Err("no ground found") };
+    if !FEET.contains(&(z - below)) {
+        return Err("no ground underfoot");
+    }
+    if below - next.min(beyond) >= LEDGE {
+        return Err("a drop");
+    }
+    if next.max(beyond) - below >= CLIMB {
+        return Err("a high step");
+    }
+    Ok((next - below).clamp(-0.12, 0.15))
+}
+
+fn lines(here: Vector3, way: [f32; 2], step: f32) -> impl Iterator<Item = (Vector3, Vector3)> {
+    let [x, y] = way;
+    let at = move |side: f32, far: f32, up: f32| {
+        Vector3::new(here.x + y * side + x * far, here.y - x * side + y * far, here.z + up)
+    };
+    let straight = HEIGHTS.into_iter().flat_map(|up| [-SIDE, 0., SIDE].map(|side| (side, side, up)));
+    let across = [(-SIDE, SIDE, HEIGHTS[1]), (SIDE, -SIDE, HEIGHTS[1])];
+    straight.chain(across).map(move |(from, to, up)| (at(from, 0., up), at(to, step + REACH, up)))
+}
+
+fn onward(here: Vector3, put: Option<Vector3>, way: [f32; 2], step: f32) -> f32 {
+    let gained = put.map_or(0., |put| (put.x - here.x) * way[0] + (put.y - here.y) * way[1]);
+    (gained + step).max(0.)
+}
+
+fn ahead(m: &Mod, me: Guid, here: Vector3, way: [f32; 2], step: f32) -> Result<f32, &'static str> {
+    let [x, y] = way;
+    let ground = |far: f32| crate::race::ground_under(m, [here.x + x * far, here.y + y * far, here.z]);
+    let rise = rise(here.z, ground(0.), ground(step), ground(step + 0.3))?;
+    for (from, to) in lines(here, way, step) {
+        match world::clear_between(m, from, to, me) {
+            Some(true) => {}
+            Some(false) => return Err("a wall"),
+            None => return Err("no answer about walls"),
+        }
+    }
+    Ok(rise)
+}
+
 fn glide(m: &Mod, roll: &mut Roll, dt: f32) {
     let Some(here) = game::coords(m, roll.me) else { return };
     if let Some(put) = roll.put {
         roll.pushed_back = if pushed_back(put, here, roll.way, roll.step) { roll.pushed_back + 1 } else { 0 };
         if roll.pushed_back >= 2 || (here.x - put.x).hypot(here.y - put.y) > 1. {
-            roll.gliding = false;
+            roll.stopped = Some("pushed back");
             return;
         }
     }
-    let from = if roll.pushed_back > 0 { here } else { roll.put.unwrap_or(here) };
-    let [x, y] = toward(roll.way);
+    let way = toward(roll.way);
     let step = pace(roll.entered, roll.since.elapsed().as_secs_f32()) * dt.min(0.05);
-    let (to_x, to_y) = (from.x + x * step, from.y + y * step);
-    let ground = |x: f32, y: f32| crate::race::ground_under(m, [x, y, here.z]);
-    let rise = match (ground(here.x, here.y), ground(to_x, to_y), ground(to_x + x * 0.3, to_y + y * 0.3)) {
-        (Some(below), Some(next), Some(beyond)) if below - next.min(beyond) < LEDGE => (next - below).clamp(-0.12, 0.15),
-        (None, _, _) => 0.,
-        _ => {
-            roll.gliding = false;
+    let length = onward(here, roll.put.filter(|_| roll.pushed_back == 0), way, step);
+    let rise = match ahead(m, roll.me, here, way, length) {
+        Ok(rise) => rise,
+        Err(why) => {
+            roll.stopped = Some(why);
             return;
         }
     };
-    let to = Vector3::new(to_x, to_y, here.z + rise);
+    let to = Vector3::new(here.x + way[0] * length, here.y + way[1] * length, here.z + rise);
     if world::set_coords_no_offset(m, roll.me, to).is_some() {
         (roll.put, roll.step) = (Some(to), step);
     }
@@ -198,10 +254,23 @@ fn go_on(m: &Mod, roll: &mut Roll) -> bool {
     }
     tumble::steer(wrap(roll.way - facing));
     tumble::check(m, roll.me, facing);
-    if roll.gliding {
+    if roll.stopped.is_none() {
         glide(m, roll, dt);
     }
     true
+}
+
+impl State {
+    fn ready(&mut self, m: &Mod, me: Guid) -> bool {
+        match self.ready {
+            Some((who, at, ready)) if who == me && at.elapsed() < READY_FOR => ready,
+            _ => {
+                let ready = tumble::ready(m, me);
+                self.ready = Some((me, Instant::now(), ready));
+                ready
+            }
+        }
+    }
 }
 
 pub fn tick(m: &Mod) {
@@ -216,9 +285,9 @@ pub fn tick(m: &Mod) {
     if let Some(roll) = state.now.as_mut() {
         if roll.me != me || !go_on(m, roll) {
             let seconds = roll.since.elapsed().as_secs_f32();
-            let glided = roll.put.is_some() && roll.gliding;
+            let glide = roll.stopped.unwrap_or("to the end");
             if let Some(text) = tumble::report() {
-                m.log(&format!("roll: ended after {seconds:.2} s, glided to the end {glided}, {text}"));
+                m.log(&format!("roll: ended after {seconds:.2} s, glide {glide}, {text}"));
             }
             if roll.me != me || seconds >= SECONDS || cut_short(m, me) {
                 stop(&mut state);
@@ -233,11 +302,28 @@ pub fn tick(m: &Mod) {
         return;
     }
     let aiming = aiming(m);
-    if aiming {
+    let pressed = aiming && jump_pressed(m);
+    if tumble::rolling() || state.ended.is_some_and(|at| at.elapsed() < AGAIN) {
+        // Pressed too early for the next roll: it starts once this one is over.
+        state.next |= pressed;
+        if aiming {
+            block(m, &["jump"]);
+        }
+        return;
+    }
+    let asked = std::mem::take(&mut state.next) || pressed;
+    if !(aiming || key) || !can_start(m, me) {
+        return;
+    }
+    if asked {
+        state.ready = None;
+    }
+    // Jump is taken from the game only where a roll would start.
+    let ready = aiming && state.ready(m, me);
+    if ready {
         block(m, &["jump"]);
     }
-    let pressed = key || aiming && (m.key_pressed(vk::SPACE) || pad_source::pressed(m, pad::A));
-    if !pressed || tumble::rolling() || state.ended.is_some_and(|at| at.elapsed() < AGAIN) || !can_start(m, me) {
+    if !(key || asked && ready) {
         return;
     }
     let Some(facing) = world::heading(m, me).map(f32::to_radians) else { return };
@@ -250,15 +336,17 @@ pub fn tick(m: &Mod) {
             let now = Instant::now();
             let entered = v.x.hypot(v.y);
             let mut roll =
-                Roll { me, since: now, last: now, way, entered, aiming, faced: facing, put: None, step: 0., pushed_back: 0, gliding: true };
+                Roll { me, since: now, last: now, way, entered, aiming, faced: facing, put: None, step: 0., pushed_back: 0, stopped: None };
             if go_on(m, &mut roll) {
                 state.now = Some(roll);
             }
         }
         Err(why) => {
-            state.ended = Some(Instant::now());
+            state.ready = Some((me, Instant::now(), false));
             m.log(&format!("roll: not now: {why}"));
-            crate::ui::notify(m, "The roll isn't ready yet. Try again in a moment.", 2500);
+            if key {
+                crate::ui::notify(m, "The roll isn't ready yet. Try again in a moment.", 2500);
+            }
         }
     }
 }
@@ -318,6 +406,73 @@ mod tests {
         assert!(near(choose([0., 0.], Some(1.), [-2., 0.], 0.4), quarter));
         let [x, y] = toward(quarter);
         assert!((x + 1.).abs() < 0.001 && y.abs() < 0.001);
+    }
+
+    #[test]
+    fn it_stops_where_the_ground_is_unknown_too_low_or_too_high() {
+        let on = |next, beyond| rise(10.9, Some(10.), Some(next), Some(beyond));
+        assert_eq!(on(10.05, 10.1).map(|r| (r * 100.).round()), Ok(5.));
+        assert_eq!(on(10.3, 10.34), Ok(0.15), "stairs are climbed a little at a time");
+        assert_eq!(on(9.5, 9.4), Ok(-0.12));
+        assert_eq!(on(10., 9.2), Err("a drop"));
+        assert_eq!(on(10., 11.5), Err("a high step"), "the top of a low wall is no ground to walk on to");
+        for (below, next, beyond) in [(None, Some(1.), Some(1.)), (Some(1.), None, Some(1.)), (Some(1.), Some(1.), None)] {
+            assert_eq!(rise(1.9, below, next, beyond), Err("no ground found"));
+        }
+        let flat = |z, ground| rise(z, Some(ground), Some(ground), Some(ground));
+        assert_eq!(flat(0.9, 0.), Ok(0.), "the ground can be at sea level");
+        assert_eq!(flat(3.8, 0.), Err("no ground underfoot"), "0 is also what the game says with nothing loaded");
+        assert_eq!(flat(12.4, 10.), Err("no ground underfoot"), "the road below a truck bed");
+    }
+
+    #[test]
+    fn the_whole_body_is_looked_for_in_the_way() {
+        let here = Vector3::new(5., -3., 20.);
+        for way in [0f32, 1.1, -2.6] {
+            let [x, y] = toward(way);
+            let along = |p: Vector3| (p.x - here.x) * x + (p.y - here.y) * y;
+            let across = |p: Vector3| (p.x - here.x) * y - (p.y - here.y) * x;
+            let hits = |wall: f32, half: f32, side: f32, (low, high): (f32, f32)| {
+                lines(here, [x, y], 0.1).any(|(a, b)| {
+                    let k = (wall - along(a)) / (along(b) - along(a));
+                    let off = across(a) + (across(b) - across(a)) * k;
+                    (0. ..=1.).contains(&k) && (off - side).abs() <= half && (low..=high).contains(&(a.z - here.z))
+                })
+            };
+            assert!(hits(0.44, 5., 0., (-0.9, 1.5)), "a wall");
+            assert!(!hits(0.47, 5., 0., (-0.9, 1.5)), "one further off than the step and the body");
+            assert!(hits(0.44, 5., 0., (-0.9, -0.45)), "a low one");
+            assert!(hits(0.44, 5., 0., (-0.15, -0.05)), "a table top");
+            assert!(!hits(0.44, 5., 0., (-0.9, -0.6)), "a kerb");
+            for side in [-0.2f32, -0.12, 0., 0.08, 0.2] {
+                let near = (0..45).any(|i| hits(0.45 - 0.01 * i as f32, 0.05, side, (-0.9, 1.5)));
+                assert!(near, "a post {side} m beside the middle");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shove_to_the_side_is_not_taken_back() {
+        let way = toward(0.);
+        let here = Vector3::new(1., 2., 3.);
+        assert!((onward(here, None, way, 0.1) - 0.1).abs() < 0.0001);
+        assert!((onward(here, Some(Vector3::new(1.8, 2.02, 3.)), way, 0.1) - 0.12).abs() < 0.0001);
+        assert_eq!(onward(here, Some(Vector3::new(1., 1.5, 3.)), way, 0.1), 0.);
+    }
+
+    #[test]
+    fn a_probe_without_an_answer_is_not_a_free_way() {
+        use crate::vehicle_lights::tests::fake_host;
+        let (a, b) = (Vector3::new(0., 0., 1.), Vector3::new(0., 1., 1.));
+        let clear = |probe, result| {
+            let m = fake_host::test_mod();
+            fake_host::answer(n::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, probe);
+            fake_host::answer(n::GET_SHAPE_TEST_RESULT, result);
+            world::clear_between(&m, a, b, Guid { low: 1, high: 2 })
+        };
+        assert_eq!(clear(5, 2), Some(true));
+        assert_eq!(clear(5, 1), None);
+        assert_eq!(clear(0, 2), None, "no probe, so its result is not asked for");
     }
 
     #[test]

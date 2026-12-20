@@ -744,6 +744,18 @@ fn core_of(parents: &[Option<usize>], ends: [usize; 3]) -> Option<usize> {
 }
 
 pub(crate) fn start(m: &Mod, me: Guid, travel: f32) -> Result<String, &'static str> {
+    let (tumble, text) = made(m, me, travel)?;
+    let skeleton = tumble.skeleton;
+    *NOW.write().map_err(|_| "busy")? = Some(Arc::new(tumble));
+    SKELETON.store(skeleton, Ordering::Release);
+    Ok(text)
+}
+
+pub(crate) fn ready(m: &Mod, me: Guid) -> bool {
+    made(m, me, 0.).is_ok()
+}
+
+fn made(m: &Mod, me: Guid, travel: f32) -> Result<(Tumble, String), &'static str> {
     if super::super::OFF.load(Ordering::Acquire) || !super::super::HOOKED.load(Ordering::Acquire) {
         return Err("pose driver");
     }
@@ -838,13 +850,12 @@ pub(crate) fn start(m: &Mod, me: Guid, travel: f32) -> Result<String, &'static s
         let_go: AtomicU32::new(HELD),
         work: Mutex::default(),
     };
-    *NOW.write().map_err(|_| "busy")? = Some(Arc::new(tumble));
-    SKELETON.store(skeleton, Ordering::Release);
-    Ok(format!(
+    let text = format!(
         "body bone {index}, {joints} joints with {held} held, {both} arms, {feet} feet, floor {floor:.2?} used {ground:.2}, up {up:.2?}, travel {:.0}, {}",
         travel.to_degrees(),
         if back { "backward" } else { "forward" }
-    ))
+    );
+    Ok((tumble, text))
 }
 
 pub(in crate::pose) unsafe fn apply(skeleton: usize, frame: usize, map: usize, composing: bool) -> Option<Roll> {
