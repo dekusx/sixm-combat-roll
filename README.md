@@ -39,7 +39,7 @@ Check it:
 cargo test -p sixm --lib -- roll:: tumble:: whole::
 ```
 
-39 tests should pass. If it says 0 passed, the patch was not applied.
+41 tests should pass. If it says 0 passed, the patch was not applied.
 
 ## Give it to your players
 

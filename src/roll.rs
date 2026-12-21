@@ -17,6 +17,7 @@ const HEIGHTS: [f32; 3] = [-0.5, -0.1, 0.3];
 const FEET: std::ops::Range<f32> = 0.4..1.6;
 const READY_FOR: Duration = Duration::from_millis(500);
 const AIM_AGAIN: f32 = 0.72;
+const OWED: Duration = Duration::from_millis(400);
 
 struct Roll {
     me: Guid,
@@ -37,9 +38,24 @@ struct State {
     ended: Option<Instant>,
     ready: Option<(Guid, Instant, bool)>,
     next: bool,
+    owed: Owed,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { now: None, ended: None, ready: None, next: false });
+static STATE: Mutex<State> =
+    Mutex::new(State { now: None, ended: None, ready: None, next: false, owed: Owed(None) });
+
+#[derive(Debug, Default)]
+struct Owed(Option<Instant>);
+
+impl Owed {
+    fn took(&mut self, now: Instant) {
+        self.0.get_or_insert(now);
+    }
+
+    fn settle(&mut self, started: bool, now: Instant) -> bool {
+        self.0.take().is_some_and(|at| !started && now.duration_since(at) < OWED)
+    }
+}
 
 fn pace(entered: f32, t: f32) -> f32 {
     let entered = entered.clamp(0., FASTEST);
@@ -304,29 +320,29 @@ pub fn tick(m: &Mod) {
     let aiming = aiming(m);
     let pressed = aiming && jump_pressed(m);
     if tumble::rolling() || state.ended.is_some_and(|at| at.elapsed() < AGAIN) {
-        // Pressed too early for the next roll: it starts once this one is over.
-        state.next |= pressed;
-        if aiming {
+        if pressed && state.ready(m, me) {
+            state.next = true;
+            state.owed.took(Instant::now());
             block(m, &["jump"]);
         }
         return;
     }
     let asked = std::mem::take(&mut state.next) || pressed;
-    if !(aiming || key) || !can_start(m, me) {
-        return;
-    }
-    if asked {
-        state.ready = None;
-    }
-    // Jump is taken from the game only where a roll would start.
-    let ready = aiming && state.ready(m, me);
-    if ready {
+    let started = (asked && aiming || key) && start(m, &mut state, me, aiming, key);
+    if started {
         block(m, &["jump"]);
     }
-    if !(key || asked && ready) {
-        return;
+    let on_foot = || game::in_any_vehicle(m, me) == Some(false) && world::can_take_task(m, me);
+    if state.owed.settle(started, Instant::now()) && on_foot() && world::jump(m, me) {
+        m.log("roll: refused, so the jump kept for it is given back");
     }
-    let Some(facing) = world::heading(m, me).map(f32::to_radians) else { return };
+}
+
+fn start(m: &Mod, state: &mut State, me: Guid, aiming: bool, key: bool) -> bool {
+    if !can_start(m, me) {
+        return false;
+    }
+    let Some(facing) = world::heading(m, me).map(f32::to_radians) else { return false };
     let v = world::velocity(m, me);
     let way = choose(stick(m), camera(m), [v.x, v.y], facing);
     let travel = if aiming { wrap(way - facing) } else { wrap(way - facing).clamp(-tumble::BACKWARD, tumble::BACKWARD) };
@@ -337,9 +353,11 @@ pub fn tick(m: &Mod) {
             let entered = v.x.hypot(v.y);
             let mut roll =
                 Roll { me, since: now, last: now, way, entered, aiming, faced: facing, put: None, step: 0., pushed_back: 0, stopped: None };
-            if go_on(m, &mut roll) {
+            let going = go_on(m, &mut roll);
+            if going {
                 state.now = Some(roll);
             }
+            going
         }
         Err(why) => {
             state.ready = Some((me, Instant::now(), false));
@@ -347,6 +365,7 @@ pub fn tick(m: &Mod) {
             if key {
                 crate::ui::notify(m, "The roll isn't ready yet. Try again in a moment.", 2500);
             }
+            false
         }
     }
 }
@@ -485,5 +504,21 @@ mod tests {
             assert!(!pushed_back(put, Vector3::new(10. - step, 10., 1.), 0., step));
         }
         assert!(!pushed_back(Vector3::new(1., 1., 1.), Vector3::new(1., 0.999, 1.), 0., 0.001));
+    }
+
+    #[test]
+    fn a_jump_kept_for_a_refused_roll_is_given_back() {
+        let at = Instant::now();
+        let later = |ms: u64| at + Duration::from_millis(ms);
+        let mut owed = Owed::default();
+        assert!(!owed.settle(false, at), "nothing was kept");
+        owed.took(at);
+        assert!(!owed.settle(true, later(100)), "the roll started");
+        owed.took(at);
+        owed.took(later(200));
+        assert!(owed.settle(false, later(300)), "refused: given back, timed from the first press");
+        assert!(!owed.settle(false, later(310)), "only once");
+        owed.took(at);
+        assert!(!owed.settle(false, later(500)), "too late to jump now");
     }
 }

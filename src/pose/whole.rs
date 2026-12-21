@@ -59,54 +59,46 @@ struct Kept {
 }
 
 const LASTS: Duration = Duration::from_millis(500);
+const MOST: usize = 8;
 
 impl Kept {
     fn holds(&self, buffer: usize, n: usize) -> bool {
-        self.buffer == buffer && self.pairs.len() == n && self.at.elapsed() < LASTS
+        self.buffer == buffer && self.pairs.len() == n
     }
 }
 
 static KEPT: Mutex<Option<HashMap<usize, Arc<Kept>>>> = Mutex::new(None);
-static TURNED: AtomicUsize = AtomicUsize::new(0);
+static TURNED: [AtomicUsize; MOST] = [const { AtomicUsize::new(0) }; MOST];
 
-/// The lock is for looking up and swapping an entry only. Bones are read and
-/// written outside it: every other skeleton takes it too while one rolls.
 fn all() -> MutexGuard<'static, Option<HashMap<usize, Arc<Kept>>>> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn kept_of(skeleton: usize) -> Option<Arc<Kept>> {
-    look(skeleton).0
-}
-
-fn look(skeleton: usize) -> (Option<Arc<Kept>>, bool) {
-    if TURNED.load(Ordering::Acquire) == 0 {
-        return (None, false);
+    if skeleton == 0 || !TURNED.iter().any(|kept| kept.load(Ordering::Acquire) == skeleton) {
+        return None;
     }
-    let guard = all();
-    let Some(all) = guard.as_ref() else { return (None, false) };
-    (all.get(&skeleton).cloned(), all.values().any(|kept| kept.at.elapsed() >= LASTS))
+    all().as_ref()?.get(&skeleton).cloned()
 }
 
 fn keep(skeleton: usize, new: Option<Kept>) {
     let new = new.map(Arc::new);
-    let mut stale = Vec::new();
     let mut guard = all();
     let all = guard.get_or_insert_with(HashMap::new);
     let old = match new {
         Some(new) => all.insert(skeleton, new),
         None => all.remove(&skeleton),
     };
-    all.retain(|_, kept| {
-        let fresh = kept.at.elapsed() < LASTS;
-        if !fresh {
-            stale.push(kept.clone());
-        }
-        fresh
-    });
-    TURNED.store(all.len(), Ordering::Release);
+    let oldest = (all.len() > MOST)
+        .then(|| all.iter().min_by_key(|(_, kept)| kept.at).map(|(&skeleton, _)| skeleton))
+        .flatten()
+        .and_then(|skeleton| all.remove(&skeleton));
+    let mut keys = all.keys().copied();
+    for slot in &TURNED {
+        slot.store(keys.next().unwrap_or(0), Ordering::Release);
+    }
     drop(guard);
-    drop((old, stale));
+    drop((old, oldest));
 }
 
 fn bits(bone: &Bone) -> [u32; 7] {
@@ -121,7 +113,7 @@ fn usable(bone: &Bone) -> bool {
 pub(crate) fn clear() {
     let old = all().take();
     drop(old);
-    TURNED.store(0, Ordering::Release);
+    TURNED.iter().for_each(|slot| slot.store(0, Ordering::Release));
 }
 
 pub(in crate::pose) unsafe fn before(skeleton: usize) {
@@ -130,6 +122,8 @@ pub(in crate::pose) unsafe fn before(skeleton: usize) {
         let Some((buffer, _, n)) = shape(skeleton) else { return };
         if kept.holds(buffer, n) {
             put_back(&kept);
+        } else {
+            keep(skeleton, None);
         }
     }
 }
@@ -158,9 +152,9 @@ pub(in crate::pose) unsafe fn after(
     let (buffer, shared, n) = unsafe { shape(skeleton) }?;
     let composed = unsafe { (buffer as *const Bone).add(n + 1) };
     let rigid = (n > 0).then(|| wanted(unsafe { std::slice::from_raw_parts(composed, n) })).flatten();
-    let (was, stale) = look(skeleton);
+    let was = kept_of(skeleton);
     let Some(rigid) = rigid else {
-        if was.is_some() || stale {
+        if was.is_some() {
             keep(skeleton, None);
         }
         return None;
@@ -211,7 +205,7 @@ unsafe fn turn_all(
 }
 
 pub(in crate::pose) unsafe fn steady(skeleton: usize, buffer: usize, n: usize) -> Option<Vec<Bone>> {
-    let kept = kept_of(skeleton).filter(|kept| kept.holds(buffer, n))?;
+    let kept = kept_of(skeleton).filter(|kept| kept.holds(buffer, n) && kept.at.elapsed() < LASTS)?;
     Some(kept.pairs.iter().map(|pair| pair.ours).collect())
 }
 
@@ -521,17 +515,70 @@ mod tests {
         assert!(kept_of(game.skeleton()).is_none());
     }
 
-    #[test]
-    fn what_a_body_that_went_left_is_cleared_by_any_other() {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    fn aged(skeleton: usize) {
         let Some(at) = Instant::now().checked_sub(2 * LASTS) else { return };
+        let mut guard = all();
+        let kept = guard.as_mut().and_then(|all| all.get_mut(&skeleton)).unwrap();
+        let old = Arc::get_mut(kept).unwrap();
+        old.at = at;
+    }
+
+    #[test]
+    fn a_body_that_stalls_mid_roll_is_put_back_when_it_resumes() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (bones, parents) = body();
+        let mut game = fake::Game::new(&bones, &parents, 3);
         let other = fake::Game::new(&bones, &parents, 3);
-        let gone = usize::MAX;
-        all().get_or_insert_with(HashMap::new).insert(gone, Arc::new(Kept { buffer: 0, at, pairs: Vec::new() }));
-        TURNED.fetch_add(1, Ordering::AcqRel);
-        assert!(unsafe { after(other.skeleton(), |_| None) }.is_none());
-        assert!(!all().as_ref().unwrap().contains_key(&gone));
+        game.skips = vec![3];
+        let rigid = Rigid { turn: around(1.5), at: [0., 0.1, -0.3] };
+        for _ in 0..3 {
+            unsafe {
+                before(game.skeleton());
+                game.compose();
+                after(game.skeleton(), |_| Some(rigid)).unwrap();
+            }
+        }
+        assert!(near(&game.buffer[3], &rigid.bone(&bones[3])), "our write in the bone the game leaves out");
+        aged(game.skeleton());
+        let buffer = game.buffer.as_ptr() as usize;
+        assert!(unsafe { steady(game.skeleton(), buffer, 5) }.is_none(), "too old to send");
+        unsafe {
+            before(other.skeleton());
+            assert!(after(other.skeleton(), |_| None).is_none());
+        }
+        unsafe {
+            before(game.skeleton());
+            game.compose();
+            assert!(after(game.skeleton(), |_| None).is_none());
+        }
+        assert!(near(&game.buffer[3], &bones[3]), "put back after the stall");
+        assert!(game.composed().iter().zip(&bones).all(|(a, b)| near(a, b)));
+        assert!(kept_of(game.skeleton()).is_none());
+    }
+
+    #[test]
+    fn a_new_buffer_or_too_many_bodies_drop_a_record() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        clear();
+        let (bones, parents) = body();
+        let game = fake::Game::new(&bones, &parents, 3);
+        let rigid = Rigid { turn: around(1.), at: [0.; 3] };
+        unsafe { after(game.skeleton(), |_| Some(rigid)).unwrap() };
+        let mut guard = all();
+        let kept = guard.as_mut().and_then(|all| all.get_mut(&game.skeleton())).unwrap();
+        Arc::get_mut(kept).unwrap().buffer += 48;
+        drop(guard);
+        unsafe { before(game.skeleton()) };
+        assert!(kept_of(game.skeleton()).is_none(), "another buffer: nothing to put back");
+        let start = Instant::now();
+        for i in 1..=MOST + 1 {
+            let at = start + Duration::from_millis(i as u64);
+            keep(usize::MAX - i, Some(Kept { buffer: 0, at, pairs: Vec::new() }));
+        }
+        let left = all().as_ref().map_or(0, HashMap::len);
+        assert_eq!(left, MOST);
+        assert!(kept_of(usize::MAX - 1).is_none() && kept_of(usize::MAX - 2).is_some(), "the oldest went");
+        clear();
     }
 
     #[test]
